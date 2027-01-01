@@ -317,10 +317,9 @@ impl PrivateSurfaceData {
                 None => return,
             };
             // if we are not sync, add the transaction to the queue
-            let tx = std::mem::take(&mut my_data.pending_transaction);
             let mut queue_guard = state.client_compositor_state(&client).queue.lock().unwrap();
             let queue = queue_guard.get_or_insert_with(TransactionQueue::default);
-            queue.append(tx.finalize());
+            queue.append(my_data.pending_transaction.finalize_and_reset());
             // release the mutex, as applying the transaction will try to lock it
             std::mem::drop(my_data);
             // trigger the queue

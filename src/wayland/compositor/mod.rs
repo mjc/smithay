@@ -642,7 +642,7 @@ impl CompositorClientState {
         let transactions = if let Some(queue) = self.queue.lock().unwrap().as_mut() {
             queue.take_ready()
         } else {
-            Vec::new()
+            smallvec::SmallVec::new()
         };
 
         for transaction in transactions {

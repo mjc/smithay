@@ -38,6 +38,7 @@
 // A significant part of the logic of this module is not yet used,
 // but will be once proper transaction & blockers support is
 // added to smithay
+use smallvec::SmallVec;
 use std::{
     collections::HashSet,
     fmt,
@@ -110,7 +111,7 @@ impl Blocker for Barrier {
 
 #[derive(Default)]
 struct TransactionState {
-    surfaces: Vec<(Weak<WlSurface>, Serial)>,
+    surfaces: SmallVec<[(Weak<WlSurface>, Serial); 4]>,
     blockers: Vec<Box<dyn Blocker + Send>>,
 }
 
@@ -219,11 +220,29 @@ impl PendingTransaction {
             }
         }
     }
+
+    /// Finalize this transaction while retaining its allocation for the next
+    /// pending transaction on the same surface when it is not shared.
+    pub(crate) fn finalize_and_reset(&mut self) -> Transaction {
+        if let Some(mutex) = Arc::get_mut(&mut self.inner) {
+            if let TransactionInner::Data(state) = mutex.get_mut().unwrap() {
+                let state = std::mem::take(state);
+                return Transaction {
+                    surfaces: state.surfaces,
+                    blockers: state.blockers,
+                };
+            }
+        }
+
+        // Fused transactions can still be referenced by their destination.
+        // Keep their existing ownership rules and use the regular path.
+        std::mem::take(self).finalize()
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct Transaction {
-    surfaces: Vec<(Weak<WlSurface>, Serial)>,
+    surfaces: SmallVec<[(Weak<WlSurface>, Serial); 4]>,
     blockers: Vec<Box<dyn Blocker + Send>>,
 }
 
@@ -290,9 +309,8 @@ impl TransactionQueue {
         self.transactions.push(t);
     }
 
-    pub(crate) fn take_ready(&mut self) -> Vec<Transaction> {
-        // FIXME: Get rid of this allocation here
-        let mut ready_transactions = Vec::new();
+    pub(crate) fn take_ready(&mut self) -> SmallVec<[Transaction; 4]> {
+        let mut ready_transactions = SmallVec::new();
         // this is a very non-optimized implementation
         // we just iterate over the queue of transactions, keeping track of which
         // surface we have seen as they encode transaction dependencies
@@ -347,5 +365,23 @@ impl TransactionQueue {
         }
 
         ready_transactions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PendingTransaction;
+    use std::sync::Arc;
+
+    #[test]
+    fn finalize_and_reset_reuses_unique_pending_storage() {
+        let mut pending = PendingTransaction::default();
+        let inner = Arc::as_ptr(&pending.inner);
+
+        let transaction = pending.finalize_and_reset();
+
+        assert!(transaction.surfaces.is_empty());
+        assert!(transaction.blockers.is_empty());
+        assert_eq!(Arc::as_ptr(&pending.inner), inner);
     }
 }
